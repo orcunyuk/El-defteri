@@ -151,12 +151,14 @@ async function saveFile(id, buf) {
   scheduleSync();
 }
 async function loadFile(id, mime) {
+  loadFile.eksik = null;
   let r = await db.get('files', id);
   // Başka cihazda eklenen dosya bu cihazda yoksa buluttan indir
   if ((!r || r.deleted) && cloudOn() && navigator.onLine) {
     try {
       const c = await cloud.pullFile(id);
-      if (c) { r = { id, iv: c.iv, data: c.data }; await db.put('files', r); }
+      if (c?.eksik) loadFile.eksik = c;
+      else if (c) { r = { id, iv: c.iv, data: c.data }; await db.put('files', r); }
     } catch (e) { console.warn('dosya indirilemedi', e); }
   }
   if (!r || r.deleted) return null;
@@ -177,6 +179,15 @@ function scheduleSync(ms = 1500) {
   clearTimeout(syncTimer);
   syncTimer = setTimeout(() => sync(), ms);
 }
+// Büyük dosya buluta yüklenirken ekranın altında ilerleme gösterilir
+function yuklemeGoster(ad, n, t) {
+  let el = document.getElementById('yuklemeBant');
+  if (!ad) { el?.remove(); return; }
+  if (!el) { el = Object.assign(document.createElement('div'), { id: 'yuklemeBant', className: 'yukleme-bant' }); document.body.append(el); }
+  const yuzde = Math.round(n / t * 100);
+  el.innerHTML = `<b>☁️ “${esc(ad)}” buluta yükleniyor · %${yuzde}</b><small>Bitene kadar uygulamayı açık tut; kapatırsan bir sonraki açılışta kaldığı yerden devam eder.</small><i></i>`;
+  el.querySelector('i').style.width = yuzde + '%'; // CSP: satır içi stil yerine CSSOM
+}
 async function sync({ quiet = true } = {}) {
   if (!cloudOn() || !S.key) return;
   if (!navigator.onLine) { S.syncError = 'çevrimdışı'; return; }
@@ -186,8 +197,36 @@ async function sync({ quiet = true } = {}) {
       await cloud.init();
       const u = cloud.currentUser();
       if (!u || u.uid !== S.cloud.uid) throw new Error('oturum yok');
-      // 1) Bu cihazdaki değişiklikleri gönder
-      const dirty = (await db.getAll('items')).filter(r => r.dirty);
+      // 1) Önce dosyalar: kaydı diğer cihazlara, dosyası buluta tamamen yüklendikten sonra gönderilir
+      let bekleyen = await db.metaGet('dirtyFiles');
+      if (!Array.isArray(bekleyen)) { // ilk kez: eski kayıtlar için bir kez tara
+        bekleyen = (await db.getAll('files')).filter(f => f.dirty).map(f => f.id);
+        await db.metaSet('dirtyFiles', bekleyen);
+      }
+      const ilerleme = (await db.metaGet('dosyaIlerleme')) || {};
+      const yuklenemeyen = new Set();
+      for (const id of bekleyen) {
+        const f = await db.get('files', id);
+        if (f?.dirty) {
+          if (f.deleted) { await cloud.deleteFile(f.id); await db.delMany('files', [f.id]); }
+          else {
+            const ad = [...S.items.values()].find(i => i.fileId === id)?.ad || 'Dosya';
+            try {
+              await cloud.pushFile(f.id, f.iv, f.data, { baslangic: ilerleme[id] || 0, ilerle: async (n, t) => {
+                ilerleme[id] = n; await db.metaSet('dosyaIlerleme', ilerleme); yuklemeGoster(ad, n, t);
+              } });
+            } catch (e) { yuklenemeyen.add(id); yuklemeGoster(null); throw e; }
+            delete ilerleme[id]; await db.metaSet('dosyaIlerleme', ilerleme);
+            delete f.dirty; await db.put('files', f);
+            yuklemeGoster(null);
+            if (f.data.byteLength > 2e6) toast(`“${ad}” buluta yüklendi; diğer cihazından açabilirsin`);
+          }
+        }
+        await dosyaIsaretle([id], false);
+      }
+      // 2) Kayıtlar (dosyası hâlâ yüklenmeyi bekleyen kayıtlar bir sonraki eşitlemeye kalır)
+      const bekleyenDosya = new Set((await db.metaGet('dirtyFiles')) || []);
+      const dirty = (await db.getAll('items')).filter(r => r.dirty && !(S.items.get(r.id)?.fileId && bekleyenDosya.has(S.items.get(r.id).fileId)));
       if (dirty.length) {
         await cloud.pushItems(dirty);
         for (const r of dirty) {
@@ -197,20 +236,7 @@ async function sync({ quiet = true } = {}) {
           else { delete cur.dirty; await db.put('items', cur); }
         }
       }
-      let bekleyen = await db.metaGet('dirtyFiles');
-      if (!Array.isArray(bekleyen)) { // ilk kez: eski kayıtlar için bir kez tara
-        bekleyen = (await db.getAll('files')).filter(f => f.dirty).map(f => f.id);
-        await db.metaSet('dirtyFiles', bekleyen);
-      }
-      for (const id of bekleyen) {
-        const f = await db.get('files', id);
-        if (f?.dirty) {
-          if (f.deleted) { await cloud.deleteFile(f.id); await db.delMany('files', [f.id]); }
-          else { await cloud.pushFile(f.id, f.iv, f.data); delete f.dirty; await db.put('files', f); }
-        }
-        await dosyaIsaretle([id], false);
-      }
-      // 2) Diğer cihazlardaki değişiklikleri al
+      // 3) Diğer cihazlardaki değişiklikleri al
       const { recs, cursor } = await cloud.pullItems(S.cloud.cursor);
       let changed = false;
       for (const r of recs) {
@@ -1176,7 +1202,7 @@ async function aktarimFlow() {
     await saveFile(fileId, await f.arrayBuffer());
     await save({ id: uid(), kind: 'aktarim', ad: f.name, size: f.size, mime: f.type || 'application/octet-stream', fileId });
   }
-  toast(cloudOn() ? `${secilen.length} dosya eklendi; diğer cihazlarında “Aktarılan dosyalar”da görünecek` : `${secilen.length} dosya eklendi`);
+  toast(cloudOn() ? `${secilen.length} dosya eklendi; buluta yükleniyor, bitince diğer cihazında görünecek` : `${secilen.length} dosya eklendi`);
   render();
 }
 function aktarimHTML() {
@@ -1209,7 +1235,13 @@ async function veriAc(id) {
   try {
     const blob = await loadFile(v.fileId, v.mime);
     const btn = $('#veriIndir'); if (!btn) return;
-    if (!blob) { btn.textContent = 'Dosya bulunamadı (internet bağlantısını kontrol et)'; return; }
+    if (!blob) {
+      const e = loadFile.eksik;
+      btn.textContent = !navigator.onLine ? 'İnternet bağlantısı yok' : e?.total ? `Dosya henüz yükleniyor (%${Math.round(e.n / e.total * 100)})` : e ? 'Dosya henüz buluta yüklenmedi' : 'Dosya bulunamadı';
+      btn.insertAdjacentHTML('afterend', `<p class="banner warn">${e ? 'Dosyayı yüklediğin cihazda (ör. telefonda) El Defteri\'ni açıp yükleme bitene kadar açık tut. Ekranın altında ilerleme görünür; bitince burada <b>Tekrar dene</b>\'ye bas.' : 'İnternet bağlantını kontrol edip tekrar dene.'}</p>
+        <button type="button" class="btn block" data-act="veriAc" data-id="${id}">Tekrar dene</button>`);
+      return;
+    }
     S.veriDosya = new File([blob], v.ad, { type: v.mime || 'application/zip' });
     btn.disabled = false; btn.textContent = 'İndir';
     btn.onclick = () => shareOrDownload(S.veriDosya);
@@ -1651,7 +1683,7 @@ function renderSettings() {
     ${cloudOn() ? '' : `<div class="list">
       <button class="row action danger-text" data-act="wipe">Bu cihazdaki tüm verileri sil</button>
     </div>`}
-    <p class="footnote center">El Defteri 2.0 · sürüm 34</p>
+    <p class="footnote center">El Defteri 2.0 · sürüm 35</p>
   </div>${tabbar('ayarlar')}`;
   $('select[name=autolock]').onchange = e => { S.settings.autolock = +e.target.value; db.metaSet('settings', S.settings); toast('Kaydedildi'); };
   if (cloudOn()) drawSyncInfo();

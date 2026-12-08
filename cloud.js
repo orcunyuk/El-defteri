@@ -106,18 +106,21 @@ export async function pullItems(since) {
 }
 
 /* ---------- dosyalar (belge, ses): parçalara bölünür ---------- */
-export async function pushFile(id, iv, data) {
+// baslangic: yarıda kalan yüklemede kaldığı parçadan devam; ilerle(n, toplam) her parçadan sonra çağrılır
+export async function pushFile(id, iv, data, { baslangic = 0, ilerle } = {}) {
   const u = new Uint8Array(data);
   const total = Math.max(1, Math.ceil(u.length / CHUNK));
-  for (let n = 0; n < total; n++) {
+  for (let n = Math.min(baslangic, total - 1); n < total; n++) {
     await fb.setDoc(fb.doc(files(), `${id}_${n}`), { fid: id, n, total, iv: bytes(iv), data: bytes(u.subarray(n * CHUNK, (n + 1) * CHUNK)) });
+    await ilerle?.(n + 1, total);
   }
 }
 export async function pullFile(id) {
   const snap = await fb.getDocs(fb.query(files(), fb.where('fid', '==', id)));
-  if (snap.empty) return null;
+  if (snap.empty) return { eksik: true, n: 0, total: 0 };
   const parts = snap.docs.map(d => d.data()).sort((a, b) => a.n - b.n);
-  if (parts.length !== parts[0].total) return null;
+  // Gönderen cihaz yüklemeyi henüz bitirmediyse parçalar eksiktir
+  if (parts.length !== parts[0].total) return { eksik: true, n: parts.length, total: parts[0].total };
   const len = parts.reduce((s, p) => s + p.data.toUint8Array().length, 0);
   const out = new Uint8Array(len);
   let o = 0;

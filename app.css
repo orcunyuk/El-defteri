@@ -446,3 +446,9 @@ details.more .info-grid { margin-top: 10px; }
 .dbox > .dbox-rnd:first-of-type { margin-top: auto; }
 .dial-ico.kirmizi { background: #ff3b30; }
 .dbox-rnd + small { margin-top: 0; padding-top: 1px; }
+
+/* Buluta yükleme ilerlemesi */
+.yukleme-bant { position: fixed; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 64px); z-index: 40; max-width: 520px; margin: 0 auto;
+  background: var(--cell); border-radius: 14px; padding: 10px 12px 14px; box-shadow: var(--shadow); overflow: hidden; display: flex; flex-direction: column; gap: 2px; }
+.yukleme-bant b { font-size: 14px; } .yukleme-bant small { font-size: 12px; color: var(--muted); }
+.yukleme-bant i { position: absolute; left: 0; bottom: 0; height: 4px; width: 0; background: var(--accent); transition: width .3s; }
