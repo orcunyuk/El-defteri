@@ -1481,8 +1481,10 @@ function kayitSheet(mid, k = null, preset = {}) {
   sheetCleanup = () => rec.cancel();
 }
 
+// Paylaş menüsü yalnızca telefon/tablette ("Dosyalar'a Kaydet" için); bilgisayarda doğrudan İndirilenler'e iner
+const mobilCihaz = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 async function shareOrDownload(file) {
-  if (navigator.canShare?.({ files: [file] })) {
+  if (mobilCihaz() && navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file] }); return true; } catch (e) { if (e.name === 'AbortError') return false; }
   }
   const u = URL.createObjectURL(file);
@@ -1683,7 +1685,7 @@ function renderSettings() {
     ${cloudOn() ? '' : `<div class="list">
       <button class="row action danger-text" data-act="wipe">Bu cihazdaki tüm verileri sil</button>
     </div>`}
-    <p class="footnote center">El Defteri 2.0 · sürüm 35</p>
+    <p class="footnote center">El Defteri 2.0 · sürüm 36</p>
   </div>${tabbar('ayarlar')}`;
   $('select[name=autolock]').onchange = e => { S.settings.autolock = +e.target.value; db.metaSet('settings', S.settings); toast('Kaydedildi'); };
   if (cloudOn()) drawSyncInfo();
